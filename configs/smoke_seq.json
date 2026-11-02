@@ -1,0 +1,29 @@
+{
+  "sources": [
+    "../benchmarks/smoke/seq.v"
+  ],
+  "top": "seq",
+  "clock": "clk",
+  "reset": "rst_n",
+  "reset_active": 0,
+  "liberty": "../third_party/nangate45/NangateOpenCellLibrary_typical.lib",
+  "area_unit": "um^2",
+  "output_dir": "../runs",
+  "steps": 64,
+  "budget": {
+    "max_candidates": 2,
+    "max_repairs": 1,
+    "max_calls": 5,
+    "max_tokens": 64000,
+    "max_seconds": 300,
+    "final_reserve_seconds": 60,
+    "patience": 3
+  },
+  "llm": {
+    "backend": "mock",
+    "mock_responses": [
+      "../benchmarks/smoke/seq_bad.v",
+      "../benchmarks/smoke/seq_good.v"
+    ]
+  }
+}

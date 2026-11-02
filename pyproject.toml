@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm4rtl"
+version = "0.1.0"
+description = "Verification-guided, budget-aware RTL optimization"
+requires-python = ">=3.11"
+dependencies = ["langgraph>=1.0,<2", "pyvcd>=0.4,<0.5"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+rtl-opt = "rtl_opt.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

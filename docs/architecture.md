@@ -1,67 +1,84 @@
 # Architecture
 
-Status: v0.1 design, implementation pending.
+Version: v0.1.0 implementation. Real EDA smoke tests pass with an offline fixture model; no live model effectiveness claim is made.
 
-## System boundaries
+## Modules
 
-One optimization Agent operates inside a deterministic LangGraph workflow. The model proposes strategies and complete RTL candidates. Programs own validation, metric extraction, budgets, candidate selection and termination.
-
-| Module | Responsibility |
+| Files | Responsibility |
 |---|---|
-| Input/configuration | Source set, top, parameters, includes, tool paths and budgets |
-| Analysis | Hierarchy, ports, state, clock/reset evidence and optimization hints |
-| Baseline | Evaluate immutable original RTL; check the validator against intentional mutations |
-| Agent/model adapter | Plan, generate and repair; return response metadata and usage |
-| Verification/stimulus | Interface checks, valid stimulus, stable sampling and simulation comparison |
-| Evaluation | Fixed Yosys/ABC flow, area coverage checks and logic-depth metrics |
-| Search | Candidate history, best feasible version and bounded stopping |
-| Budget/runtime/storage | Invocation limits, usage, timeouts, caching and traceable artifacts |
-| Reporting | Final revalidation, per-design report and batch summary |
+| cli.py / config.py / models.py | CLI, typed JSON configuration and explicit results |
+| graph.py | LangGraph workflow, run context, final revalidation and doctor |
+| analysis.py | Yosys hierarchy, port/state analysis, clock/reset contract checks |
+| baseline.py | Original self-comparison and actual output-inversion mutation |
+| agent.py / llm.py | Strategy/code prompt, source extraction, endpoint and bounded retries |
+| stimulus.py / verification.py | Deterministic TB, normalized VCD and stable sampled comparison |
+| evaluation.py | Mapped cell area, complete coverage and register-cut logic depth |
+| search.py | Feasibility, best version and stopping |
+| budget.py | Call, token reservation, optional cost cap and wall-time accounting |
+| runner.py / storage.py | Process timeouts/cleanup, file hashes, source snapshots, logs and JSON |
+| reporting.py | Per-run summary and report |
 
-## Workflow
+A single Agent plans and rewrites in one bounded request. Deterministic graph nodes own validation, measurement and selection. State carries stage identifiers; full artifacts live in the run directory. There is no multi-agent service or autonomous shell access for the model.
 
-Configuration → preflight → analysis → baseline/self-check → generation → interface/simulation verification → synthesis evaluation → selection → repeat or final revalidation.
+## Graph and error boundaries
 
-Candidate errors may trigger bounded repair. Invalid testbenches, missing metrics and infrastructure errors are separate failures; they must not cause blind RTL rewriting. Every loop checks remaining budgets.
+prepare → generate → verify → evaluate → record → generate/finalize.
 
-## v0.1 scope
+Generation and verification errors may enter repair when budgets permit. Invalid TB, uncertain validation, infrastructure failure and timeouts stop blind rewriting. All exits produce a report when the run directory can be created. Batch isolates individual case failures.
 
-- Combinational and single-clock synchronous designs.
-- Explicit clock/reset and sampling contracts.
-- Existing testbench preferred; deterministic generation for supported designs.
-- Full RTL output and at most one repair per candidate by default.
-- Configurable maximum of eight new candidates; optional stop after three consecutive candidates without improvement.
-- Independent limits for model invocations, tokens and wall time.
-- Area reduction with non-increasing logic depth as the initial conservative selection policy.
-- Consistent evaluator identity for the original and every candidate.
-- Sequential batch execution and per-design error isolation.
+Budget exhaustion can still finalize a previously validated design using reserved wall time. Final validation failure tries another measured candidate, then the original; if none validate, no successful RTL artifact is claimed.
 
-Multi-clock designs, general bidirectional interfaces, black boxes, complete formal proof, STA, complex search and distributed execution are deferred. Unsupported contracts return an explicit status.
+## Inputs and contract
 
-## Validation and metric semantics
+The first source contains the editable top. Other sources, includes, parameters, macros and evaluation inputs are fixed. The top is explicit. Port names/directions/width/signedness, reset and cycle behavior must remain unchanged.
 
-SIM_PASS means finite tests passed with valid stimulus. It does not mean formal proof. formal_status remains NOT_RUN until a proof backend is implemented and used.
+Automatic stimulus covers supported combinational or single-clock/reset designs. Clock and reset must be explicit for stateful automatic generation; derived/multiple clocks, inout, latches and uncertain initialization are rejected or require configuration.
 
-Logic depth is a structural proxy, not a time measurement. Area is valid only with complete mapped-cell coverage and documented library units. A changed synthesis policy receives a different evaluator_id and requires a fresh baseline.
+The generator initializes all inputs and clocks, asserts/releases reset, combines boundary vectors with independent seeded wide random vectors, then samples after a stable interval. Per-input widths are not limited to 32 bits.
 
-When a candidate is not accepted, preserve the validated original with a NO_IMPROVEMENT result. If the original itself cannot be validated or evaluated, report an error rather than a successful fallback.
+## External testbench contract
 
-## Data contracts
+An explicit TB is authoritative: compile, simulation or sampling failure never triggers a silent replacement.
 
-RunConfig, DesignProfile, BaselineRecord, CandidateRecord, ValidationResult, Metrics, RunState and UsageRecord have explicit typed definitions. JSON stores configuration and summaries; JSONL stores events and usage. Large source files, netlists, logs and waveforms live in run directories.
+- Set `testbench` and optionally `tb_module` (default `tb`).
+- Instantiate the design as `dut` under that module.
+- Include `$dumpfile("__VCD__"); $dumpvars(0, tb);` (replace tb with your module).
+- Declare one-bit `__sample` and `__done`, initialized to zero.
+- Pulse `__sample` high at stable sampling points, then low at a later timestamp.
+- For sequential designs, each sample follows a new active clock edge.
+- Assert and release configured reset before sampling. End with `__done = 1` and normal completion.
+- Produce at least `steps` samples and known binary values on all sampled ports.
 
-Cache keys include source sets, parameters, tool versions, library and script hashes, testbench seeds and validation assumptions. Missing usage is UNKNOWN; do not claim exact Token enforcement when the endpoint does not provide usage.
+Both designs receive the same TB. The parser normalizes scope, width and timescale, merges same-timestamp events and compares inputs as well as outputs at settled sample markers. Constant outputs may be legitimate; no artificial output-toggle requirement is imposed.
 
-## Acceptance gates
+## Validation levels
 
-1. Original-to-original validation passes and observable output/cycle mutations are rejected.
-2. Clock, reset and samples are demonstrably valid.
-3. One combinational and one single-clock smoke design complete the real EDA pipeline.
-4. Errors, timeouts and exhausted budgets preserve diagnostic artifacts.
-5. Failed candidates cannot overwrite the best feasible version.
-6. The final candidate passes independent revalidation.
-7. Mock model runs are labeled MOCK and excluded from optimization claims.
+PASS maps to SIM_PASS; formal_status is NOT_RUN. Interface errors, output mismatch, inconclusive samples, compile/runtime errors and timeouts are distinct results. Baseline output mutation must be rejected before optimizing.
 
-## Planned runtime
+Final generated-TB validation uses seed + 1000003. This provides another finite test, not proof. External fixed TB is re-executed unchanged, so it does not add independent coverage.
 
-Use one Linux execution environment for Python and EDA, optionally inside WSL. Additional backends can follow after the first verified end-to-end implementation.
+## Evaluation policy
+
+Evaluator: `mapped_area_depth_v1_register_cut`.
+
+Yosys reads sources, elaborates/lowers/flattens/optimizes, runs `synth -noabc`, `dfflibmap`, ABC mapping and structural checks. Every mapped cell needs a valid Liberty area. Zero/empty area and unknown cells fail.
+
+A netlist traversal calculates unit cell depth, starting at primary inputs and Liberty sequential outputs. Sequential cells cut feedback paths. Combinational cycles, missing pin directions and unresolved drivers fail. Raw Yosys ltp remains a diagnostic, not the authoritative depth for mapped sequential designs.
+
+Depth is a structural proxy; it does not model pin-to-pin timing arcs, slew, load or parasitics. It is not STA. Area units are explicit configuration; the sample Nangate45 configuration uses um^2.
+
+Evaluator identity includes algorithm version, library hash, area unit, macro/parameter settings and Yosys and explicitly selected ABC versions. Different policies must be re-baselined. Do not combine these numbers with a different evaluator.
+
+## Search and persistence
+
+A candidate is accepted only after valid finite simulation, complete measurement, area reduction and non-increasing baseline depth. Best-version area is monotonically improved. Exact source duplicates skip repeated tool evaluation; run-local evaluation results are cached. There is no cross-run cache or general automatic resume command in v0.1.
+
+Configuration, input hashes, editable source/dependency snapshots, tool checks, candidate attempts and summaries remain inspectable. Large Liberty data stays external with a pinned fetch script and hash.
+
+Default limits: eight candidates, one repair each, eighteen API attempts, 64000 conservatively accounted tokens, 600 seconds including a 60-second final reserve, patience three. Batch budgets apply per case; there is no global adaptive scheduler yet.
+
+Requests reserve UTF-8 input bytes plus max output as a conservative proxy. Missing usage retains that reservation and sets token_budget_not_enforced. Optional dated prices enable cost reservations; failed/unknown requests are not billed as zero. Exact provider billing, prompt overhead and cache discounts can differ; endpoint/account limits remain authoritative.
+
+## Deliberate limits
+
+No full formal proof, STA, complex protocol synthesis, arbitrary multi-clock support, Pareto search, UI, distributed execution or automated live-model benchmarking. A MOCK run can verify the system but never establish LLM effectiveness.

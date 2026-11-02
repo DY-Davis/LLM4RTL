@@ -1,0 +1,27 @@
+{
+  "sources": [
+    "../benchmarks/smoke/comb.v"
+  ],
+  "top": "comb",
+  "liberty": "../third_party/nangate45/NangateOpenCellLibrary_typical.lib",
+  "area_unit": "um^2",
+  "output_dir": "../runs",
+  "budget": {
+    "max_candidates": 8,
+    "max_repairs": 1,
+    "max_calls": 18,
+    "max_tokens": 64000,
+    "max_seconds": 600,
+    "final_reserve_seconds": 60,
+    "patience": 3
+  },
+  "llm": {
+    "backend": "deepseek",
+    "base_url": "https://api.deepseek.com",
+    "model": "YOUR_MODEL_ID",
+    "api_key_env": "LLM4RTL_API_KEY",
+    "max_output_tokens": 4096,
+    "timeout": 60,
+    "max_retries": 1
+  }
+}
