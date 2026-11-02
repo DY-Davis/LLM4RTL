@@ -1,0 +1,47 @@
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+tools.env
+configs/local*
+configs/secrets*
+
+# Python and tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Generated artifacts and local inputs
+runs/
+work/
+out/
+artifacts/
+*.vcd
+*.fst
+*.vvp
+*.log
+*.pdf
+benchmarks/private/
+benchmarks/public/
+third_party/
+
+# Local planning documents: publish only reviewed technical documents
+/docs/*
+!/docs/architecture.md
+!/docs/development.md
+!/docs/experiments.md
