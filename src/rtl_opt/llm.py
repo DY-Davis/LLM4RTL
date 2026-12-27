@@ -13,6 +13,10 @@ def request_completion(prompt, model, timeout):
         raise PipelineError("MODEL_CONFIG_ERROR", f"Missing environment variable {model.api_key_env}")
     body = {"model": model.model, "messages": [{"role": "user", "content": prompt}],
             "max_tokens": model.max_output_tokens, "stream": False}
+    if model.thinking is not None:
+        body["thinking"] = {"type": model.thinking}
+    if model.temperature is not None:
+        body["temperature"] = model.temperature
     request = urllib.request.Request(model.base_url.rstrip("/") + "/chat/completions",
                                      data=json.dumps(body).encode(),
                                      headers={"Authorization": "Bearer " + key,
@@ -50,8 +54,11 @@ class ModelClient:
                 data = request_completion(prompt, model, self.budget.timeout(model.timeout))
                 record["usage"] = data.get("usage")
                 choice = data["choices"][0]
-                if choice.get("finish_reason") != "stop":
-                    raise PipelineError("MODEL_OUTPUT_ERROR", "Response did not finish normally")
+                finish_reason = choice.get("finish_reason")
+                record["finish_reason"] = finish_reason
+                if finish_reason != "stop":
+                    record["error"] = f"Response did not finish normally (finish_reason={finish_reason})"
+                    raise PipelineError("MODEL_OUTPUT_ERROR", record["error"])
                 text = choice["message"]["content"]
                 if not isinstance(text, str) or not text.strip():
                     raise PipelineError("MODEL_OUTPUT_ERROR", "Empty model response")

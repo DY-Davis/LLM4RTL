@@ -7,7 +7,8 @@ def make_tb(cfg, profile, vcd_path, seed=None):
         text = Path(cfg.testbench).read_text(encoding="utf-8")
         if "__VCD__" not in text:
             raise ValueError("External TB requires __VCD__ and __sample/__done markers")
-        return text.replace("__VCD__", str(vcd_path))
+        return text.replace("__VCD__", str(vcd_path)).replace(
+            "__SEED__", str(cfg.seed if seed is None else seed))
     ports = profile.ports
     ins = [n for n, p in ports.items() if p["direction"] == "input"]
     outs = [n for n, p in ports.items() if p["direction"] == "output"]

@@ -48,15 +48,18 @@ def analyze(cfg, sources, workdir, timeout=None):
             raise PipelineError("CONFIG_ERROR", "Clock must be a one-bit input")
         clock_bits = module["ports"][cfg.clock]["bits"]
         for cell in cells.values():
-            for pname in ("CLK", "RD_CLK", "WR_CLK"):
-                real = [b for b in cell.get("connections", {}).get(pname, [])
-                        if isinstance(b, int)]
-                if real and any(b not in clock_bits for b in real):
-                    raise PipelineError("UNSUPPORTED", "Multiple/derived clocks unsupported")
-            if "CLK_POLARITY" in cell.get("parameters", {}):
-                polarity = int(cell["parameters"]["CLK_POLARITY"], 2)
-                if polarity != (cfg.clock_edge == "posedge"):
-                    raise PipelineError("CONFIG_ERROR", "Clock edge conflicts with RTL")
+            parameters = cell.get("parameters", {})
+            for pin in ("CLK", "RD_CLK", "WR_CLK"):
+                enabled = parameters.get(pin + "_ENABLE")
+                polarity = parameters.get(pin + "_POLARITY")
+                for index, bit in enumerate(cell.get("connections", {}).get(pin, [])):
+                    if enabled is not None and not (int(enabled, 2) >> index & 1):
+                        continue
+                    if isinstance(bit, int) and bit not in clock_bits:
+                        raise PipelineError("UNSUPPORTED", "Multiple/derived clocks unsupported")
+                    if polarity is not None and (int(polarity, 2) >> index & 1) != (
+                            cfg.clock_edge == "posedge"):
+                        raise PipelineError("CONFIG_ERROR", "Clock edge conflicts with RTL")
     elif sequential:
         raise PipelineError("NEEDS_CONFIG", "Sequential design needs explicit clock contract")
     if cfg.reset and (cfg.reset not in ports or ports[cfg.reset]["width"] != 1 or

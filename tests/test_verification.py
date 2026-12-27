@@ -8,6 +8,48 @@ from rtl_opt.stimulus import make_tb
 from rtl_opt.verification import validate
 
 
+def test_validity_marker_does_not_hide_unknown_when_enabled(tmp_path):
+    import shutil
+    from rtl_opt.config import RunConfig
+
+    if not all(shutil.which(tool) for tool in ("yosys", "iverilog", "vvp")):
+        pytest.skip("EDA tools not available")
+    gold = tmp_path / "gold.v"
+    gold.write_text("module demo(input sel, output y); assign y=sel ? 1'b1 : 1'bx; endmodule")
+    bad = tmp_path / "bad.v"
+    tb = tmp_path / "stimulus.v"
+    tb.write_text("""
+module tb;
+  reg sel=0, __sample=0, __done=0;
+  wire y;
+  demo dut(sel, y);
+  initial begin
+    $dumpfile("__VCD__"); $dumpvars(0, tb);
+    repeat (8) begin
+      sel=~sel; #1; __sample=1; #1; __sample=0;
+    end
+    __done=1; #1; $finish;
+  end
+endmodule
+""")
+    cfg = RunConfig([str(gold)], "demo", "", steps=8, testbench=str(tb),
+                    output_valid_markers={"y": "sel"})
+    profile = analyze(cfg, cfg.sources, tmp_path / "analysis")
+    assert validate(cfg, profile, cfg.sources, tmp_path / "self", lambda: 20).status == "PASS"
+    for bit in ("x", "z"):
+        bad.write_text(f"module demo(input sel, output y); assign y=1'b{bit}; endmodule")
+        result = validate(cfg, profile, [str(bad)], tmp_path / f"bad-{bit}", lambda: 20)
+        assert result.status == "CANDIDATE_UNKNOWN" and f"candidate {bit}" in result.message
+        assert result.counterexample == {
+            "port": "y", "trace": [{"sample": 0, "time_fs": result.counterexample["trace"][0]["time_fs"],
+                                    "inputs": {"sel": "1"}, "reference": "1", "candidate": bit}],
+        }
+    plain = replace(cfg, output_valid_markers={})
+    result = validate(plain, profile, cfg.sources, tmp_path / "unmasked", lambda: 20)
+    assert result.status == "INCONCLUSIVE" and "Reference simulation" in result.message
+    assert "sample 1" in result.message and result.counterexample is None
+
+
 def test_real_design_and_observable_mutation(eda_case, tmp_path):
     cfg, kind = eda_case
     profile, metrics, validation = run_baseline(cfg, tmp_path / "baseline", lambda: 30)
@@ -54,6 +96,37 @@ def test_multiclock_is_not_guessed(tmp_path):
                  "always @(posedge en) y[7:4]<=b[7:4]; endmodule")
     with pytest.raises(PipelineError, match="clocks"):
         analyze(cfg, [str(f)], tmp_path / "analysis")
+
+
+def test_async_memory_read_does_not_mask_real_write_clock_errors(tmp_path):
+    import shutil
+    from rtl_opt.config import RunConfig
+
+    if not shutil.which("yosys"):
+        pytest.skip("Yosys required")
+    source = tmp_path / "memory.v"
+    source.write_text("""
+module memory(input clk, other_clk, rst, en,
+              input [1:0] wa, ra, input [7:0] data,
+              output [7:0] result, output reg active);
+  reg [7:0] mem [0:3];
+  always @(posedge clk)
+    if (en) mem[wa] <= data;
+  always @(posedge clk)
+    if (rst) active <= 1'b0; else active <= en;
+  assign result = mem[ra];
+endmodule
+""")
+    cfg = RunConfig([str(source)], "memory", "", clock="clk", reset="rst")
+    profile = analyze(cfg, cfg.sources, tmp_path / "right")
+    assert any(name.startswith("$memrd") for name in profile.cell_types)
+    original = source.read_text()
+    source.write_text(original.replace("posedge clk", "negedge clk", 1))
+    with pytest.raises(PipelineError, match="Clock edge"):
+        analyze(cfg, cfg.sources, tmp_path / "wrong-edge")
+    source.write_text(original.replace("posedge clk", "posedge other_clk", 1))
+    with pytest.raises(PipelineError, match="Multiple/derived clocks"):
+        analyze(cfg, cfg.sources, tmp_path / "wrong-clock")
 
 
 def test_wide_inputs_are_generated(eda_case, tmp_path):

@@ -18,7 +18,8 @@
   "llm": {
     "backend": "deepseek",
     "base_url": "https://api.deepseek.com",
-    "model": "YOUR_MODEL_ID",
+    "model": "deepseek-flash",
+    "thinking": "disabled",
     "api_key_env": "LLM4RTL_API_KEY",
     "max_output_tokens": 4096,
     "timeout": 60,

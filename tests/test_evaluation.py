@@ -18,11 +18,34 @@ def test_missing_depth_is_not_accepted():
 
 
 def test_selection_respects_constraint_and_evaluator():
-    base = Metrics(10, 5, "unit", "same", 10)
-    assert improves(Metrics(9, 5, "unit", "same", 9), base, base)
-    assert not improves(Metrics(8, 6, "unit", "same", 8), base, base)
-    assert not improves(Metrics(8, 4, "unit", "other", 8), base, base)
-    assert not improves(Metrics(10, 4, "unit", "same", 8), base, base)
+    from dataclasses import replace
+    from rtl_opt.search import timing_status
+
+    base = Metrics(10, 5, "unit", "same", 10, est_delay_ps=379.29)
+    cand = replace(base, area=9)
+    assert improves(cand, base, base)
+    assert not improves(replace(cand, depth=6), base, base)
+    assert not improves(replace(cand, evaluator_id="other"), base, base)
+    assert not improves(base, base, base)
+    slow = replace(cand, est_delay_ps=436.98)
+    assert not improves(slow, base, base)
+    assert timing_status(slow, base) == "TIMING_RISK"
+    assert improves(slow, base, base, 437)
+    assert not improves(cand, base, base, 379)
+    for value in (None, float("nan"), float("inf"), -1):
+        missing = replace(cand, est_delay_ps=value)
+        assert timing_status(missing, base) == "TIMING_UNKNOWN"
+        assert not improves(missing, base, base)
+        assert not improves(cand, missing, missing)
+
+
+def test_missing_arc_is_unknown():
+    from rtl_opt.evaluation import mapped_timing_ps
+    inv = {"type": "INV", "port_directions": {"A": "input", "Y": "output"},
+           "connections": {"A": [1], "Y": [2]}}
+    mod = {"ports": {"a": {"direction": "input", "bits": [1]}}, "cells": {"inv": inv}}
+    lib = {"sequential": set(), "arcs": {"INV": {("B", "Y"): ([1], [1])}}}
+    assert mapped_timing_ps(mod, lib) is None
 
 
 def test_sequential_feedback_is_cut_at_register():

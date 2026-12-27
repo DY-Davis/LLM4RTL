@@ -1,3 +1,4 @@
+import math
 import time
 from .models import PipelineError
 from .storage import append_json
@@ -73,3 +74,25 @@ class Budget:
                 "estimated_cost": self.cost if self.cost_known else None,
                 "cost_accounted_for_limit": self.cost_accounted,
                 "seconds": time.monotonic() - self.started}
+
+
+def adaptive_target(baseline, hard_cap):
+    """Soft exploration tokens, calibrated in mapped cells. Never grant extra tokens."""
+    if baseline is None:
+        return hard_cap
+    return min(hard_cap, max(4096, min(16384, 3072 + 16 * baseline.cells)))
+
+
+def should_stop_exploring(candidates, tokens, calls, target):
+    """Check only between complete candidates. Repairs still use the original hard limits."""
+    if len(candidates) < 2 or calls < 2:
+        return False
+    if any(c.status == "IMPROVED" for c in candidates):
+        return False
+    recent = candidates[-2:]
+    if any(c.status not in ("MEASURED", "NETLIST_DUPLICATE", "DUPLICATE", "TIMING_RISK")
+           for c in recent):
+        return False
+    if any(c.deltas.get("area", 0) < -1e-9 for c in recent):
+        return False
+    return tokens + math.ceil(tokens / calls) > target

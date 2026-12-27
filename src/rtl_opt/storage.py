@@ -40,6 +40,8 @@ def input_manifest(cfg):
     paths = set(cfg.sources + [cfg.liberty])
     if cfg.testbench:
         paths.add(cfg.testbench)
+    if cfg.protocol_testbench:
+        paths.add(cfg.protocol_testbench)
     for directory in cfg.include_dirs:
         paths.update(str(p) for p in Path(directory).rglob("*") if p.is_file())
     return {p: file_hash(p) for p in sorted(paths)}

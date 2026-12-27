@@ -8,7 +8,7 @@ from .storage import write_json
 from .verification import validate, simulate, compare_samples
 
 
-def make_mutant(cfg, profile, workdir):
+def make_mutant(cfg, profile, workdir, *, invert=True):
     """Invert one real output through a wrapper; preserve parameter specialization."""
     name = cfg.top + "__reference"
     text = Path(cfg.sources[0]).read_text(encoding="utf-8")
@@ -23,14 +23,14 @@ def make_mutant(cfg, profile, workdir):
         lines.append(f"{p['direction']} {'signed ' if p['signed'] else ''}[{p['width']-1}:0] {n};")
         if p["direction"] == "output":
             lines.append(f"wire [{p['width']-1}:0] original_{n};")
-            operator = "~" if n == outs[0] else ""
+            operator = "~" if invert and n == outs[0] else ""
             lines.append(f"assign {n} = {operator}original_{n};")
     params = "#(" + ", ".join(f".{n}({v})" for n, v in cfg.parameters.items()) + ")" if cfg.parameters else ""
     lines.append(f"{name} {params} original (" +
                  ", ".join(f".{n}({'original_'+n if p['direction']=='output' else n})"
                            for n, p in ports.items()) + ");")
     lines.append("endmodule")
-    path = Path(workdir) / "mutant.v"
+    path = Path(workdir) / ("mutant.v" if invert else "equivalent.v")
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 

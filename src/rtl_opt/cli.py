@@ -11,9 +11,12 @@ from .storage import write_json
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="rtl-opt")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("doctor", "baseline", "optimize"):
+    for name in ("doctor", "baseline", "optimize", "replay", "structural"):
         p = sub.add_parser(name)
         p.add_argument("--config", required=True)
+        if name in ("optimize", "replay"):
+            p.add_argument("--from-run", type=Path, required=name == "replay",
+                           help="First revalidate the winning RTL of this run directory")
     batch = sub.add_parser("batch")
     batch.add_argument("--configs", nargs="+", required=True)
     batch.add_argument("--output", default="runs/batch-summary.json")
@@ -38,8 +41,9 @@ def main(argv=None):
             checks = doctor(cfg, workdir)
             write_json(workdir / "doctor.json", checks)
             print(json.dumps(checks, indent=2))
-            return 0 if all(c["status"] != "ERROR" for c in checks.values()) else 1
-        summary = RunContext(cfg, args.command).run()
+            return 0 if all(c["status"] == "OK" for name, c in checks.items()
+                            if name != "model") else 1
+        summary = RunContext(cfg, args.command, from_run=getattr(args, "from_run", None)).run()
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0 if summary["status"] in ("BASELINE_OK", "IMPROVED", "NO_IMPROVEMENT") else 1
     except (PipelineError, OSError, ValueError, ImportError) as exc:

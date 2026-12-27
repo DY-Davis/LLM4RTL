@@ -2,24 +2,26 @@
 
 **Verification-guided, budget-aware RTL optimization.**
 
-LLM4RTL 使用大语言模型提出 Verilog 改写，通过仿真与综合反馈筛选候选，在有限预算内保存最佳可行版本。
+LLM4RTL 通过结构规则和大语言模型生成 Verilog 候选，结合仿真、等价检查和综合反馈，在有限预算内保存最佳可行版本。
 
-**当前版本：v0.1.0。** CLI、LangGraph 多轮流程及真实 EDA 工具链已实现；组合与单时钟样例已使用预置候选完成离线模型集成验证。DeepSeek 适配器已通过模拟 HTTP 测试，尚未进行真实收费模型实验。
+**当前版本 v0.2.5** 支持离线结构优化、结构候选与模型联合搜索、历史复验和 OpenSTA 时序筛选。八个公开案例中，单候选结构模式改善 5 例，另外 3 例采用历史候选重新验证。组合结果的面积合计下降 11.22%，逐例平均下降 6.35%。[实验记录](docs/experiments.md)列出了输入、验证范围及真实模型表现。
 
 ## 工作流
 
 ```mermaid
 flowchart TD
     A["RTL + JSON 配置"] --> B["工具检查、结构分析与基线自检"]
-    B --> C["Agent 策略与完整 RTL 生成"]
-    C --> D["接口及有效仿真检查"]
-    D -->|候选错误且有预算| R["有限修复"]
+    B --> C["历史候选、结构规则或模型生成 RTL"]
+    C --> D["接口、仿真及适用的 SAT 或协议验证"]
+    D -->|模型候选出错且有预算| R["有限修复"]
     R --> D
-    D -->|通过| E["Yosys 综合：面积与组合深度"]
-    E --> F["记录结果与最佳版本"]
+    D -->|通过| E["Yosys 映射与面积、深度、NLDM 初筛"]
+    E -->|初筛通过且启用 STA| S["OpenSTA 对比原版建立时间"]
+    S --> F["记录结果，仅合格候选可更新最佳版本"]
+    E -->|初筛淘汰或未启用 STA| F
     F --> G{"继续搜索？"}
     G -->|是| C
-    G -->|否| H["最终复验与报告"]
+    G -->|否| H["独立复验、重映射、复核已启用的 STA 并输出报告"]
 ```
 
 ## 快速运行（Linux / WSL）
@@ -63,10 +65,27 @@ python -m rtl_opt optimize --config configs/local.deepseek.json
 |---|---|
 | `doctor --config FILE` | 检查工具与模型配置，不发 API 请求 |
 | `baseline --config FILE` | 原始自比较、错误输出变异拒绝、综合与复验 |
-| `optimize --config FILE` | 完整多轮优化 |
+| `optimize --config FILE [--from-run DIR]` | 完整多轮优化，可先验证一份历史候选 |
+| `structural --config FILE` | 按电路结构生成候选，零模型调用 |
+| `replay --config FILE --from-run DIR` | 只复验指定历史候选，不发模型请求 |
 | `batch --configs FILE ... --output FILE` | 顺序运行多个配置，单例失败隔离，输出汇总 |
 
 退出码：成功完成为 0，运行/批量失败为 1，配置或入口错误为 2。无优化收益仍是合法完成，状态为 `NO_IMPROVEMENT`。
+
+历史目录须包含之前成功改进的单次运行记录和对应 RTL。系统核对原始源文件哈希及历史终版与候选文件的一致性，再用当前配置重新执行功能检查、综合和已启用的时序检查。历史候选占一个候选名额，模型请求计数保持不变。继续搜索时请确保候选上限大于一。复验后查看 `summary.json` 中的 `status` 和 `best_id`，确认当前约束下是否再次选中。
+
+### 结构优化和组合复验
+
+将 opti_demo 检出到 `third_party/opti_demo` 的 `f6380d5996c515b34ae791de821a6c04987f6cec`，保持原始 case 目录干净。以下示例假定 `sta` 可从 PATH 调用。
+
+```bash
+python scripts/benchmark_demo.py structural --structural-candidates 1 --sta sta --out runs/struct
+python scripts/benchmark_demo.py structural --structural-candidates 1 --sta sta --prior-map priors.json --out runs/portfolio
+```
+
+第一条命令从原始 RTL 开始。第二条需要自备历史记录，`priors.json` 形如 `{"case5":"saved/accu/runs/RUN_ID"}`。路径相对该 JSON 文件解析，键只能使用本批次的上游 case 编号。列出的案例进入 replay，其余案例从原版生成。汇总中的 `mode` 为 `portfolio`，`replay_cases` 说明哪些案例使用了历史记录。
+
+普通 `optimize` 默认将 `structural_candidates` 设为 0。设为 1–8 时，先验证结构候选，模型再从当前最佳版本继续。结构候选占用候选数、时间和耐心预算，不消耗模型调用。纯 `structural` 命令中 0 表示使用可用候选名额。没有匹配规则时，纯结构模式以 `NO_STRUCTURAL_MATCH` 结束并复验原版。通过 `winner_origin`、`structural_planned` 和 `structural_tested` 区分胜出来源、计划数量与执行数量。
 
 ## 输入与输出
 
@@ -99,7 +118,15 @@ runs/<run_id>/
 
 **SIM_PASS 是有限激励通过，不是形式等价证明。** 面积来自完整映射单元的库面积之和；深度是寄存器边界切断后的组合单元级数，不是时间延时。未映射单元、缺失报告、X/Z 样本及无效激励不会被当作成功。
 
-首版接受策略为面积严格下降且深度不增加；无可行改进则复验并保留原始版本。完整形式验证、STA、复杂协议与通用多时钟支持留作后续扩展。
+候选需要通过适用的功能检查、面积严格下降、逻辑深度不增加，并且满足配置的 NLDM 延时上限。组合逻辑使用 SAT 验证，时序电路依赖有限仿真和已配置的协议检查。没有合格改进时复验原版。
+
+### 可选的 OpenSTA 与动态预算
+
+在 JSON 顶层设置 `"sta": "sta"` 或指定可执行文件绝对路径，同时设置 `"sta_period_ns": 10.0`。在演示脚本中可使用 `--sta /path/to/sta --sta-period-ns 10`。启用后，候选还需要满足建立时间要求，且所需周期不高于基线。独立复验会重跑 OpenSTA。报告中 `setup_status` 与 NLDM 的 `timing_status` 分开记录。10 ns 是演示条件，实际设计需要按目标时钟和接口约束评估。当前覆盖 Nangate45 典型库、单上升沿或虚拟时钟的布局前检查。
+
+启用策略和 OpenSTA 后，生成提示包含当前最佳版本的关键路径起止点、最大单门延时和路径上最大的单元输入引脚扇出。对于面积降低、深度不增加且 NLDM 延时超限不超过 5% 的候选，系统额外提取诊断路径。此类候选仍按超限处理。
+
+在 `budget` 中设置 `"adaptive": true` 或在在线演示中指定 `--adaptive-budget`，可对连续无收益的探索提前停止。默认关闭。既有请求、Token 和时间硬上限仍有效。
 
 ## 文档
 

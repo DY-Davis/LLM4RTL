@@ -51,9 +51,22 @@ def test_truncated_model_output_rejected_and_billed(tmp_path, monkeypatch):
     monkeypatch.setattr("rtl_opt.llm.request_completion", lambda *a:
         {"choices": [{"finish_reason": "length", "message": {"content": "module"}}],
          "usage": {"prompt_tokens": 5, "completion_tokens": 20}})
-    with pytest.raises(PipelineError, match="finish"):
+    with pytest.raises(PipelineError, match="finish_reason=length"):
         ModelClient(cfg, b).complete("p")
     assert b.tokens == 25
+    assert json.loads((tmp_path / "usage.jsonl").read_text())["finish_reason"] == "length"
+
+
+def test_output_requires_exactly_one_complete_fenced_reply():
+    from rtl_opt.agent import extract_rtl
+
+    source = "module top; endmodule"
+    fence = chr(96) * 3
+    reply = f"{fence}verilog\n{source}\n{fence}"
+    assert extract_rtl(reply, "top").strip() == source
+    for invalid in (f"Explanation\n{reply}", f"{reply}\n{reply}", f"{fence}verilog\n{source}"):
+        with pytest.raises(PipelineError, match="only one complete Verilog file"):
+            extract_rtl(invalid, "top")
 
 
 def test_cost_limit_prevents_a_request(tmp_path):
@@ -73,3 +86,29 @@ def test_invalid_numeric_configuration_is_rejected(tmp_path):
     config.write_text(json.dumps(data))
     with pytest.raises(PipelineError, match="integers"):
         load_config(config)
+
+
+def test_stop_reason_checks_cost_limit(tmp_path):
+    from conftest import ROOT
+    from rtl_opt.models import RunState
+    from rtl_opt.search import stop_reason
+
+    cfg = load_config(ROOT / "configs/smoke_comb.json")
+    cfg.budget.max_cost = 0.05
+    b = Budget(cfg.budget, tmp_path / "usage.jsonl")
+    b.cost_accounted = 0.05
+    assert stop_reason(RunState("r1"), cfg, b) == "COST_LIMIT"
+
+
+def test_temperature_config_validation(tmp_path):
+    from conftest import ROOT
+    data = load_config(ROOT / "configs/smoke_comb.json").public_dict()
+    data["llm"]["temperature"] = 0.4
+    ok_cfg = tmp_path / "ok.json"
+    ok_cfg.write_text(json.dumps(data))
+    assert load_config(ok_cfg).llm.temperature == 0.4
+    data["llm"]["temperature"] = 2.5
+    bad_cfg = tmp_path / "bad.json"
+    bad_cfg.write_text(json.dumps(data))
+    with pytest.raises(PipelineError, match="temperature"):
+        load_config(bad_cfg)
